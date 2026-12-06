@@ -2059,6 +2059,36 @@ nav.bottomnav button,
         <div id="previewRekapWrap"></div>
       </div>
 
+      <!-- ===================== FITUR TAMBAHAN: POIN KEHADIRAN ===================== -->
+      <div class="card" id="cardPoinHadir">
+        <h2>⭐ Poin Kehadiran</h2>
+        <div class="hint" style="margin-top:0;margin-bottom:10px;">Jumlah Hadir tiap murid dikalikan angka pilihan Anda menjadi poin. Poin itu bisa Anda bagi manual ke murid yang nilainya rendah sampai habis. Fitur ini hanya menghitung, tidak mengubah nilai atau absen apa pun.</div>
+
+        <label for="selectKelasPoin">Kelas</label>
+        <select id="selectKelasPoin"></select>
+
+        <label for="selectMapelPoin">Mata Pelajaran</label>
+        <select id="selectMapelPoin"></select>
+
+        <label for="inputKaliPoin">Dikali berapa tiap 1x Hadir?</label>
+        <input type="number" id="inputKaliPoin" min="0" step="any" value="10" inputmode="decimal">
+
+        <label for="inputCariPoin">🔎 Cari Nama Murid</label>
+        <input type="text" id="inputCariPoin" placeholder="Ketik nama murid" autocomplete="off">
+
+        <label style="display:flex;align-items:center;gap:8px;margin-top:10px;">
+          <input type="checkbox" id="cekUrutNilaiPoin" style="width:auto;margin:0;"> Urutkan dari rata-rata nilai terendah
+        </label>
+
+        <div id="ringkasPoin" class="hint" style="margin-top:12px;"></div>
+        <div id="tabelPoinWrap"></div>
+
+        <div class="row-btns" style="margin-top:10px;">
+          <button class="btn btn-outline" onclick="resetPemakaianPoin()">↩️ Kosongkan Pemakaian Poin</button>
+        </div>
+        <div class="hint">Isi kolom <b>Dipakai</b> dengan poin yang Anda berikan ke murid tersebut. Kolom <b>Sisa</b> terhitung otomatis (merah jika melebihi poin murid). Isian tersimpan otomatis di perangkat ini.</div>
+      </div>
+
     </section>
 
     <!-- ===================== VIEW: PERBAIKAN DATA ===================== -->
@@ -5228,6 +5258,150 @@ html body nav.bottomnav button:hover{background:#f0f9ff !important;}
 })();
 </script>
 
+
+<script id="poin-kehadiran-js">
+/* ============================================================
+   FITUR TAMBAHAN: POIN KEHADIRAN (Hadir x pengali)
+   Data sendiri di localStorage "gtx_poin" -> tidak menyentuh records/grades.
+   gtx_poin = { "kelas|scope": { mult:10, used:{ studentId: angka } } }
+   ============================================================ */
+(function(){
+  let poin = {};
+  try{ poin = JSON.parse(localStorage.getItem("gtx_poin") || "{}") || {}; }catch(e){ poin = {}; }
+  const savePoin = ()=>{ try{ localStorage.setItem("gtx_poin", JSON.stringify(poin)); }catch(e){} };
+
+  const $k = document.getElementById("selectKelasPoin");
+  const $m = document.getElementById("selectMapelPoin");
+  const $x = document.getElementById("inputKaliPoin");
+  const $q = document.getElementById("inputCariPoin");
+  const $u = document.getElementById("cekUrutNilaiPoin");
+  const $wrap = document.getElementById("tabelPoinWrap");
+  const $sum = document.getElementById("ringkasPoin");
+  if(!$k) return;
+
+  ROMBEL_LIST.forEach(k=>{ const o=document.createElement("option"); o.value=k; o.textContent=k; $k.appendChild(o); });
+
+  function fillMapel(){
+    const keep = $m.value;
+    $m.innerHTML = "";
+    const all = document.createElement("option");
+    all.value = "*"; all.textContent = "Semua mapel kelas ini";
+    $m.appendChild(all);
+    SCHEDULE.filter(s=>s.class===$k.value).forEach(s=>{
+      const o=document.createElement("option"); o.value=s.id; o.textContent=`${s.subject} (${s.day})`; $m.appendChild(o);
+    });
+    if([...$m.options].some(o=>o.value===keep)) $m.value = keep;
+  }
+  const keyNow = ()=> $k.value + "|" + $m.value;
+  function slot(){
+    const k = keyNow();
+    if(!poin[k]) poin[k] = {mult:10, used:{}};
+    if(!poin[k].used) poin[k].used = {};
+    return poin[k];
+  }
+  const num = v => { const n = Number(v); return isNaN(n) ? 0 : n; };
+  const fmt = n => { const r = Math.round(n*100)/100; return String(r).replace(".", ","); };
+
+  function scopeIds(){
+    return SCHEDULE.filter(s=>s.class===$k.value && ($m.value==="*" || s.id===$m.value)).map(s=>s.id);
+  }
+  function hitung(){
+    const ids = new Set(scopeIds());
+    const recs = Object.values(records).filter(r=>r && ids.has(r.scheduleId));
+    const grs  = Object.values(grades).filter(r=>r && ids.has(r.scheduleId));
+    const list = getStudents($k.value);
+    const rows = list.map(m=>{
+      let hadir = 0;
+      recs.forEach(r=>{ if(r.data && r.data[m.id]==="H") hadir++; });
+      const v = grs.map(r=>r.data && r.data[m.id]).filter(x=>x!==undefined && x!=="" && x!==null).map(Number).filter(n=>!isNaN(n));
+      return {id:m.id, nama:m.name, hadir, rata: v.length ? v.reduce((a,b)=>a+b,0)/v.length : null};
+    });
+    return {rows, pertemuan: recs.length};
+  }
+
+  function updateRow(tr){
+    const sl = slot();
+    const mult = num(sl.mult);
+    const hadir = num(tr.dataset.hadir);
+    const total = hadir*mult;
+    const used = num((sl.used[tr.dataset.id]));
+    const sisa = total - used;
+    const c = tr.querySelector(".poin-sisa");
+    c.textContent = fmt(sisa);
+    c.style.color = sisa < 0 ? "#e5484d" : "";
+    c.style.fontWeight = "700";
+  }
+  function updateSummary(rows, pertemuan){
+    const sl = slot(); const mult = num(sl.mult);
+    let tot=0, pakai=0;
+    rows.forEach(r=>{ tot += r.hadir*mult; pakai += num(sl.used[r.id]); });
+    $sum.innerHTML = `Total pertemuan tercatat: <b>${pertemuan}</b> · Total poin kelas: <b>${fmt(tot)}</b> · Sudah dibagikan: <b>${fmt(pakai)}</b> · Sisa: <b>${fmt(tot-pakai)}</b>`;
+  }
+
+  function render(){
+    const sl = slot();
+    $x.value = sl.mult;
+    const {rows, pertemuan} = hitung();
+    if(!rows.length){
+      $sum.textContent = "";
+      $wrap.innerHTML = `<div class="empty-state"><span class="emoji">👥</span>Belum ada murid di kelas ini.</div>`;
+      return;
+    }
+    let view = rows.slice();
+    if($u.checked) view.sort((a,b)=>(a.rata==null?1e9:a.rata)-(b.rata==null?1e9:b.rata));
+    const q = normalisasiTeks($q.value || "");
+    if(q) view = view.filter(r=>normalisasiTeks(r.nama).includes(q));
+    const mult = num(sl.mult);
+    const body = view.map((r,i)=>{
+      const used = sl.used[r.id];
+      return `<tr data-id="${r.id}" data-hadir="${r.hadir}">
+        <td>${i+1}</td>
+        <td class="nama-cell">${escapeHtml(r.nama)}</td>
+        <td>${r.hadir}</td>
+        <td>${r.rata==null ? "-" : r.rata.toFixed(1)}</td>
+        <td class="total-h poin-total">${fmt(r.hadir*mult)}</td>
+        <td><input type="number" class="poin-pakai" min="0" step="any" inputmode="decimal" placeholder="0" value="${used===undefined||used===""?"":used}" style="width:70px;padding:6px 8px;min-height:0;text-align:center;"></td>
+        <td class="poin-sisa"></td>
+      </tr>`;
+    }).join("");
+    $wrap.innerHTML = `<div class="rekap-table-wrap"><table class="rekap-table"><thead><tr><th>No</th><th style="text-align:left;">Nama Murid</th><th>Hadir</th><th>Rata² Nilai</th><th>Poin</th><th>Dipakai</th><th>Sisa</th></tr></thead><tbody>${body || '<tr><td colspan="7">Nama tidak ditemukan.</td></tr>'}</tbody></table></div>`;
+    $wrap.querySelectorAll("tbody tr[data-id]").forEach(updateRow);
+    updateSummary(rows, pertemuan);
+  }
+
+  $k.addEventListener("change", ()=>{ fillMapel(); render(); });
+  $m.addEventListener("change", render);
+  $u.addEventListener("change", render);
+  $q.addEventListener("input", render);
+  $x.addEventListener("input", ()=>{
+    const sl = slot(); sl.mult = $x.value === "" ? 0 : num($x.value); savePoin();
+    const {rows, pertemuan} = hitung();
+    $wrap.querySelectorAll("tbody tr[data-id]").forEach(tr=>{
+      tr.querySelector(".poin-total").textContent = fmt(num(tr.dataset.hadir)*num(sl.mult));
+      updateRow(tr);
+    });
+    updateSummary(rows, pertemuan);
+  });
+  $wrap.addEventListener("input", e=>{
+    const inp = e.target.closest(".poin-pakai"); if(!inp) return;
+    const tr = inp.closest("tr"); const sl = slot();
+    if(inp.value === "") delete sl.used[tr.dataset.id]; else sl.used[tr.dataset.id] = num(inp.value);
+    savePoin(); updateRow(tr);
+    const {rows, pertemuan} = hitung(); updateSummary(rows, pertemuan);
+  });
+
+  window.resetPemakaianPoin = function(){
+    if(!confirm("Kosongkan semua isian 'Dipakai' untuk kelas dan mapel yang sedang dipilih?")) return;
+    slot().used = {}; savePoin(); render(); showToast("Pemakaian poin dikosongkan");
+  };
+
+  const _gv = gantiView;
+  gantiView = function(name){ _gv.apply(this, arguments); if(name==="rekap") render(); };
+
+  fillMapel();
+  render();
+})();
+</script>
 </body>
 </html>
 <style id="interaction-scroll-fix">
